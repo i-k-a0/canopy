@@ -950,17 +950,31 @@ func TestGetPhaseWaitTime(t *testing.T) {
 
 func TestSafeNode(t *testing.T) {
 	tests := []struct {
-		name             string
-		detail           string
-		samePropInMsg    bool
-		unlockBySafety   bool
-		unlockByLiveness bool
-		err              lib.ErrorI
+		name                 string
+		detail               string
+		samePropInMsg        bool
+		sameBlockDiffResults bool // block hash matches but results hash differs
+		diffBlockSameResults bool // block hash differs but results hash matches
+		unlockBySafety       bool
+		unlockByLiveness     bool
+		err                  lib.ErrorI
 	}{
 		{
-			name:   "high qc doesn't justify the proposal",
-			detail: "high qc contains a different proposal than the one in the message",
+			name:   "high qc doesn't justify the proposal (both hashes differ)",
+			detail: "high qc contains a different block and results than the one in the message",
 			err:    ErrMismatchedProposals(),
+		},
+		{
+			name:                 "high qc mismatched results hash only",
+			detail:               "block hash matches but results hash differs - should reject",
+			sameBlockDiffResults: true,
+			err:                  ErrMismatchedProposals(),
+		},
+		{
+			name:                 "high qc mismatched block hash only",
+			detail:               "results hash matches but block hash differs - should reject",
+			diffBlockSameResults: true,
+			err:                  ErrMismatchedProposals(),
 		},
 		{
 			name:          "high qc fails safe node predicate",
@@ -1010,19 +1024,38 @@ func TestSafeNode(t *testing.T) {
 					HighQc: c2.bft.HighQC,
 				})
 			default:
-				msgProposal, hash := c.cont.NewTestBlock(), c.cont.NewTestBlock2()
+				// msgProposal is the block in the QC, hash is the block hash in HighQC
+				msgProposal := c.cont.NewTestBlock()
+				// qcResults are the results included in the QC
+				qcResults := c.bft.HighQC.Results
+				// default: both hashes differ from QC (triggers ErrMismatchedProposals)
+				highQc := &QC{
+					Header:      c.bft.HighQC.Header,
+					BlockHash:   c.cont.NewTestBlock2(),
+					ResultsHash: crypto.Hash([]byte("different-results")),
+				}
 				if test.samePropInMsg {
-					hash = c.cont.NewTestBlockHash()
+					// hashes match between QC and HighQC (passes mismatch check)
+					// use NewTestBlock2 so it differs from locked proposal (fails safe node predicate)
+					msgProposal = c.cont.NewTestBlock2()
+					highQc.BlockHash = c.bft.BlockToHash(msgProposal)
+					highQc.ResultsHash = qcResults.Hash()
+				}
+				if test.sameBlockDiffResults {
+					// block hash matches but results hash differs
+					highQc.BlockHash = c.cont.NewTestBlockHash()
+					highQc.ResultsHash = crypto.Hash([]byte("tampered-results"))
+				}
+				if test.diffBlockSameResults {
+					// block hash differs (default from NewTestBlock2) but results hash matches
+					highQc.ResultsHash = qcResults.Hash()
 				}
 				err = c.bft.SafeNode(&Message{
 					Qc: &QC{
-						Results: c.bft.HighQC.Results,
+						Results: qcResults,
 						Block:   msgProposal,
 					},
-					HighQc: &QC{
-						Header:    c.bft.HighQC.Header,
-						BlockHash: hash,
-					},
+					HighQc: highQc,
 				})
 			}
 			require.Equal(t, test.err, err)
